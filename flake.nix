@@ -10,6 +10,13 @@
       url = "github:nix-community/home-manager";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+
+    # programs.eyo lives next to the CLI flags it drives, in eyo's own repo;
+    # re-exported below so a config needs only this flake as an input.
+    eyo = {
+      url = "github:pwnwriter/eyo";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
@@ -17,6 +24,7 @@
       self,
       nixpkgs,
       home-manager,
+      eyo,
     }:
     let
       inherit (nixpkgs) lib;
@@ -48,20 +56,21 @@
 
       availableOn = pkgs: lib.filterAttrs (_: availableFor pkgs) (import ./pkgs pkgs);
 
-      moduleDir = ./modules/home-manager;
+      # <dir>/<name>.nix -> { <name> = that file; default = the whole folder; }
+      modulesFrom =
+        dir:
+        let
+          names = map (lib.removeSuffix ".nix") (
+            lib.attrNames (
+              lib.filterAttrs (name: type: type == "regular" && name != "default.nix") (builtins.readDir dir)
+            )
+          );
+        in
+        lib.genAttrs names (name: dir + "/${name}.nix") // { default = dir; };
 
-      # <name>.nix next to modules/home-manager/default.nix -> homeModules.<name>
-      moduleNames = map (lib.removeSuffix ".nix") (
-        lib.attrNames (
-          lib.filterAttrs (name: type: type == "regular" && name != "default.nix") (
-            builtins.readDir moduleDir
-          )
-        )
-      );
-
-      # One home-manager config with every module enabled, built as a check, so
-      # a typo in an option fails here instead of on the next rebuild. Linux
-      # only: the stub home.homeDirectory below isn't a darwin path.
+      # Module checks, so a typo in an option fails in `nix flake check`
+      # instead of on the next rebuild. Linux only: the stub homeDirectory
+      # isn't a darwin path, and the NixOS modules are linux by definition.
       moduleChecks =
         pkgs:
         lib.optionalAttrs
@@ -70,6 +79,7 @@
             && lib.all (availableFor pkgs) (lib.attrValues (import ./pkgs pkgs))
           )
           {
+            # Built: the activation package is what a rebuild would install.
             home-modules =
               (home-manager.lib.homeManagerConfiguration {
                 inherit pkgs;
@@ -82,16 +92,55 @@
                       stateVersion = "24.11";
                     };
                     programs.capy.enable = true;
+                    programs.eyo.enable = true;
+                    programs.capy.autostart = true;
                   }
                 ];
               }).activationPackage;
+
+            # Evaluated only: forcing the system's drvPath runs the whole
+            # module system, which is what we want checked, without building a
+            # NixOS system to find out.
+            nixos-modules = pkgs.writeText "nixos-modules-eval" (
+              builtins.unsafeDiscardStringContext
+                (nixpkgs.lib.nixosSystem {
+                  modules = [
+                    self.nixosModules.default
+                    {
+                      nixpkgs = {
+                        hostPlatform = pkgs.stdenv.hostPlatform.system;
+                        config.allowUnfree = true;
+                        overlays = [ self.overlays.default ];
+                      };
+                      boot.loader.grub.enable = false;
+                      fileSystems."/" = {
+                        device = "/dev/null";
+                        fsType = "ext4";
+                      };
+                      system.stateVersion = "24.11";
+                      programs.capy.enable = true;
+                    }
+                  ];
+                }).config.system.build.toplevel.drvPath
+            );
           };
     in
     {
       overlays.default = final: _prev: import ./pkgs final;
 
-      homeModules = lib.genAttrs moduleNames (name: moduleDir + "/${name}.nix") // {
-        default = moduleDir;
+      nixosModules = modulesFrom ./modules/nixos;
+
+      homeModules = modulesFrom ./modules/home-manager // {
+        # Owned by eyo's repo, re-exported: one input for a config to take,
+        # and one copy of the options, kept in step with the binary there.
+        eyo = eyo.homeModules.default;
+
+        default = {
+          imports = [
+            ./modules/home-manager
+            eyo.homeModules.default
+          ];
+        };
       };
 
       # The name home-manager used before 24.11, for configs that still say it.

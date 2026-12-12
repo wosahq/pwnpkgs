@@ -24,9 +24,28 @@ in
         it builds against your nixpkgs and honours your unfree policy.
       '';
     };
+
+    autostart = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      example = true;
+      description = ''
+        Start capy at login, by installing its own desktop entry into
+        {file}`~/.config/autostart`. A paired machine is reachable only while
+        the app is running and signed in, so an always-on box wants this.
+
+        Leave it off to use the app's own "open at login" toggle instead: this
+        writes the file as a read-only store symlink, which the app then can't
+        turn off by itself.
+      '';
+    };
   };
 
   config = lib.mkIf cfg.enable {
     home.packages = [ cfg.package ];
+
+    xdg.configFile."autostart/capy.desktop" = lib.mkIf cfg.autostart {
+      source = "${cfg.package}/share/applications/capy.desktop";
+    };
   };
 }
